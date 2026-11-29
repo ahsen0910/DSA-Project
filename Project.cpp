@@ -34,8 +34,9 @@
  *    Classes that own memory have a private copy constructor, so nobody can
  *    copy them by mistake (that would cause a double delete).
  *
- *  The GUI at the bottom (plain Win32, nothing extra to install) only calls
- *  the same StoryPlayer and StoryAnalyzer as the console version.
+ *  The GUI at the bottom is a small game screen drawn by hand with the plain
+ *  Win32 / GDI API (nothing extra to install). It only calls the same
+ *  StoryPlayer and StoryAnalyzer as the console version.
  * ============================================================================
  */
 #if defined(_WIN32) && !defined(CONSOLE)
@@ -47,6 +48,7 @@
 #endif
 #include <iostream>
 #include <string>
+#include <cmath>          // only used for drawing the stars in the GUI
 using namespace std;
 
 
@@ -88,6 +90,7 @@ const int CHOOSE_NOT_STARTED = 5;
 // converts a number to text (so we do not need any extra library)
 string intToString(int v) {
     if (v == 0) return "0";
+    // work with a positive number and remember the sign
     bool negative = false;
     if (v < 0) { negative = true; v = -v; }
     string s = "";
@@ -106,6 +109,7 @@ struct StoryState {
     bool flags[MAX_FLAGS];
     bool items[MAX_ITEMS];
 
+    // a new state is always empty: score 0, no items, no flags
     StoryState() { reset(); }
 
     void reset() {
@@ -114,6 +118,7 @@ struct StoryState {
         for (int i = 0; i < MAX_ITEMS; i++) items[i] = false;
     }
 
+    // two states are the same only if score, every flag and every item match
     bool equals(const StoryState& other) const {
         if (score != other.score) return false;
         for (int i = 0; i < MAX_FLAGS; i++)
@@ -156,6 +161,7 @@ struct ChoiceNode {
     int effectCount;
     ChoiceNode* next;                // next choice in the same scene
 
+    // a new choice starts with no conditions, no effects and no next node
     ChoiceNode(int newId, const string& newText, int newDest) {
         id = newId;
         text = newText;
@@ -168,21 +174,25 @@ struct ChoiceNode {
     // The functions below return "this" so the story data can be written in one
     // line, e.g.  addChoice(...)->needItem(KEY)->addScore(10);
     ChoiceNode* addCondition(int type, int index, int value) {
+        // put the condition in the next free slot
         if (condCount < MAX_CONDITIONS) {
             conds[condCount].type = type;
             conds[condCount].index = index;
             conds[condCount].value = value;
             condCount++;
         }
+        else cerr << "story error: too many conditions on choice " << id << "\n";
         return this;
     }
     ChoiceNode* addEffect(int type, int index, int value) {
+        // put the effect in the next free slot
         if (effectCount < MAX_EFFECTS) {
             effects[effectCount].type = type;
             effects[effectCount].index = index;
             effects[effectCount].value = value;
             effectCount++;
         }
+        else cerr << "story error: too many effects on choice " << id << "\n";
         return this;
     }
 
@@ -201,6 +211,7 @@ struct ChoiceNode {
 
 // Is ONE condition true for this state?
 bool conditionHolds(const Rule& c, const StoryState& s) {
+    // look at the kind of condition and compare it with the player's state
     if (c.type == COND_ITEM)      return s.items[c.index];
     if (c.type == COND_NO_ITEM)   return !s.items[c.index];
     if (c.type == COND_FLAG)      return s.flags[c.index];
@@ -221,18 +232,22 @@ bool isAvailable(const ChoiceNode* c, const StoryState& s) {
 // Changes the state like the choice says (this is the "CHOOSE" step).
 void applyChoice(const ChoiceNode* c, StoryState& s) {
     for (int i = 0; i < c->effectCount; i++) {
+        // apply the effects one by one
         const Rule& e = c->effects[i];
+        // score: add the value, then keep it inside 0..SCORE_MAX (so the number of states stays finite)
         if (e.type == EFF_SCORE) {
             s.score = s.score + e.value;
             if (s.score > SCORE_MAX) s.score = SCORE_MAX;
             if (s.score < 0) s.score = 0;
         }
+        // items and flags are just switched on or off
         else if (e.type == EFF_GIVE) s.items[e.index] = true;
         else if (e.type == EFF_TAKE) s.items[e.index] = false;
         else if (e.type == EFF_SET)  s.flags[e.index] = true;
     }
 }
 
+// A Scene is one vertex of the graph. It owns the linked list of its choices (its adjacency list).
 class Scene {
 private:
     Scene(const Scene&);                 // private = copying is not allowed
@@ -249,6 +264,7 @@ public:
     ChoiceNode* head;                    // first choice of the linked list
     int choiceCount;
 
+    // an empty scene: no choices yet
     Scene(int newId, const string& newTitle, const string& newText, bool ending, const string& endName) {
         id = newId;
         title = newTitle;
@@ -270,9 +286,11 @@ public:
 
     // add a choice at the END of the list (so the order stays the same)
     ChoiceNode* append(ChoiceNode* node) {
+        // empty list: the new node becomes the head
         if (head == NULL) {
             head = node;
         } else {
+            // otherwise walk to the last node and link the new one after it
             ChoiceNode* temp = head;
             while (temp->next != NULL) temp = temp->next;
             temp->next = node;
@@ -284,12 +302,14 @@ public:
     // position starts at 1 (like the menu numbers)
     ChoiceNode* choiceAt(int position) const {
         if (position < 1) return NULL;
+        // walk (position - 1) steps down the list
         ChoiceNode* temp = head;
         for (int i = 1; temp != NULL && i < position; i++) temp = temp->next;
         return temp;
     }
 
     ChoiceNode* choiceByID(int choiceId) const {
+        // linear search through the choices
         for (ChoiceNode* temp = head; temp != NULL; temp = temp->next) {
             if (temp->id == choiceId) return temp;
         }
@@ -303,6 +323,7 @@ public:
     }
 };
 
+// The directed graph: an array of Scene pointers. Every Scene holds a linked list of its outgoing choices.
 class StoryGraph {
 private:
     Scene** scenes;                      // dynamic array of Scene POINTERS
@@ -317,6 +338,7 @@ private:
     StoryGraph(const StoryGraph&);
     StoryGraph& operator=(const StoryGraph&);
 public:
+    // start with room for 8 scenes (the array doubles when it is full)
     StoryGraph() {
         count = 0;
         capacity = 8;
@@ -326,24 +348,37 @@ public:
         flagCount = 0;
         scenes = new Scene*[capacity];
     }
+    // every scene deletes its own choices, so we only delete the scenes and then the array
     ~StoryGraph() {
         for (int i = 0; i < count; i++) delete scenes[i];
         delete[] scenes;
     }
 
-    int addItem(const string& name) { itemNames[itemCount] = name; return itemCount++; }
-    int addFlag(const string& name) { flagNames[flagCount] = name; return flagCount++; }
+    // returns the slot number of the new item (-1 if all MAX_ITEMS slots are used)
+    int addItem(const string& name) {
+        if (itemCount >= MAX_ITEMS) { cerr << "story error: too many items\n"; return -1; }
+        itemNames[itemCount] = name;
+        return itemCount++;
+    }
+    // same for flags
+    int addFlag(const string& name) {
+        if (flagCount >= MAX_FLAGS) { cerr << "story error: too many flags\n"; return -1; }
+        flagNames[flagCount] = name;
+        return flagCount++;
+    }
     void setStart(int id) { startID = id; }
 
     bool addScene(int id, const string& title, const string& text, bool ending, const string& endName = "") {
         if (indexOf(id) >= 0) return false;          // this ID already exists
         if (count == capacity) {                     // array is full: make it twice as big
+            // copy the old pointers into the bigger array, then free the old one
             Scene** bigger = new Scene*[capacity * 2];
             for (int i = 0; i < count; i++) bigger[i] = scenes[i];
             delete[] scenes;
             scenes = bigger;
             capacity = capacity * 2;
         }
+        // create the scene on the heap and store its pointer
         scenes[count] = new Scene(id, title, text, ending, endName);
         count++;
         return true;
@@ -362,8 +397,10 @@ public:
     // The destination scene does not have to exist yet.
     // (the analyzer reports broken links later)
     ChoiceNode* addChoice(int fromID, const string& text, int destID) {
+        // every choice gets the next free ID
         ChoiceNode* node = new ChoiceNode(nextChoiceID, text, destID);
         nextChoiceID++;
+        // add it at the END of the source scene's list
         return find(fromID)->append(node);
     }
 
@@ -380,10 +417,13 @@ public:
         return -1;
     }
     Scene* find(int id) const {
+        // same as indexOf, but returns the scene itself
         int i = indexOf(id);
         if (i < 0) return NULL;
         return scenes[i];
     }
+    int itemTotal() const { return itemCount; }
+    int flagTotal() const { return flagCount; }
     string itemName(int i) const { return (i < itemCount) ? itemNames[i] : "item"; }
     string flagName(int i) const { return (i < flagCount) ? flagNames[i] : "flag"; }
 };
@@ -393,7 +433,9 @@ public:
 // 3. TEXT HELPERS (turn things into text for the screen)
 // ============================================================================
 string stateText(const StoryGraph& g, const StoryState& s) {
+    // builds a line like:  Score: 20 | Items: Brass Key | Flags: none
     string r = "Score: " + intToString(s.score) + " | Items: ";
+    // 'any' tells us if a comma is needed before the next name
     bool any = false;
     for (int i = 0; i < MAX_ITEMS; i++) {
         if (s.items[i]) {
@@ -404,6 +446,7 @@ string stateText(const StoryGraph& g, const StoryState& s) {
     }
     if (!any) r += "none";
 
+    // same thing again for the flags
     r += " | Flags: ";
     any = false;
     for (int i = 0; i < MAX_FLAGS; i++) {
@@ -417,6 +460,7 @@ string stateText(const StoryGraph& g, const StoryState& s) {
     return r;
 }
 
+// a condition in words, e.g. 'need Brass Key'
 string conditionText(const StoryGraph& g, const Rule& c) {
     if (c.type == COND_ITEM)      return "need " + g.itemName(c.index);
     if (c.type == COND_NO_ITEM)   return "only without " + g.itemName(c.index);
@@ -439,12 +483,14 @@ string lockedWhy(const StoryGraph& g, const ChoiceNode* c, const StoryState& s) 
     return r;
 }
 
+// the choice text, plus the reason if it is locked
 string choiceLine(const StoryGraph& g, const ChoiceNode* c, const StoryState& s) {
     string r = c->text;
     if (!isAvailable(c, s)) r += "   [LOCKED: " + lockedWhy(g, c, s) + "]";
     return r;
 }
 
+// title, story text and state of a scene (the console uses this)
 string sceneHeader(const StoryGraph& g, const Scene* sc, const StoryState& s) {
     string r = "Scene " + intToString(sc->id) + ": " + sc->title;
     if (sc->isEnding) r += "   [ENDING]";
@@ -468,6 +514,7 @@ struct HistoryNode {
     HistoryNode() : sceneBefore(0), choiceID(0), next(NULL) {}
 };
 
+// A stack built from linked nodes. top is the newest decision, so push and pop both work at the top (LIFO).
 class HistoryStack {
 private:
     HistoryNode* top;
@@ -475,12 +522,14 @@ private:
     HistoryStack(const HistoryStack&);
     HistoryStack& operator=(const HistoryStack&);
 public:
+    // empty stack: top is NULL
     HistoryStack() : top(NULL), count(0) {}
     ~HistoryStack() { clear(); }
 
     bool isEmpty() const { return top == NULL; }
     int size() const { return count; }
 
+    // push: make a node, point it at the old top, then make it the new top
     void push(int sceneBefore, int choiceID, const StoryState& state) {
         HistoryNode* node = new HistoryNode();
         node->sceneBefore = sceneBefore;
@@ -491,6 +540,7 @@ public:
         count++;
     }
 
+    // pop: hand back the saved data of the top node, move top down and delete the old node
     bool pop(int& sceneBefore, int& choiceID, StoryState& state) {
         if (top == NULL) return false;
         HistoryNode* old = top;
@@ -503,6 +553,7 @@ public:
         return true;
     }
 
+    // pop until nothing is left (this frees every node)
     void clear() {
         int a, b;
         StoryState s;
@@ -568,6 +619,7 @@ SearchNode* makeNode(int sceneID, const StoryState& state, SearchNode* parent, i
     return n;
 }
 
+// delete every node that makeNode() created
 void freeAllNodes(SearchNode*& allNodes) {
     while (allNodes != NULL) {
         SearchNode* nextNode = allNodes->nextInList;
@@ -576,6 +628,7 @@ void freeAllNodes(SearchNode*& allNodes) {
     }
 }
 
+// one link of the queue; it only points to a SearchNode
 struct QueueNode {
     SearchNode* data;
     QueueNode* next;
@@ -594,6 +647,7 @@ public:
 
     bool isEmpty() const { return front == NULL; }
 
+    // enqueue: add a new link at the rear
     void enqueue(SearchNode* item) {
         QueueNode* n = new QueueNode;
         n->data = item;
@@ -607,6 +661,7 @@ public:
         }
     }
 
+    // dequeue: remove the link at the front and return its data (NULL if the queue is empty)
     SearchNode* dequeue() {
         if (front == NULL) return NULL;
         QueueNode* old = front;
@@ -627,6 +682,7 @@ struct StateNode {
     StateNode* next;                 // next node in the same bucket (chaining)
 };
 
+// Hash table with chaining: the (scene, state) pair becomes a bucket number, and pairs that land in the same bucket are linked together.
 class StateSet {
 private:
     StateNode* buckets[HASH_BUCKETS];
@@ -634,15 +690,18 @@ private:
     StateSet(const StateSet&);
     StateSet& operator=(const StateSet&);
 
+    // mix scene and state into one number, then take the remainder to get a bucket
     int bucketOf(int sceneID, const StoryState& s) const {
         unsigned int h = s.hashValue() * 31 + (unsigned int)sceneID;
         return (int)(h % HASH_BUCKETS);
     }
 public:
+    // all buckets start empty
     StateSet() {
         count = 0;
         for (int i = 0; i < HASH_BUCKETS; i++) buckets[i] = NULL;
     }
+    // delete the chain of every bucket
     ~StateSet() {
         for (int i = 0; i < HASH_BUCKETS; i++) {
             while (buckets[i] != NULL) {
@@ -655,6 +714,7 @@ public:
 
     int size() const { return count; }
 
+    // only the one bucket where this pair would be stored has to be searched
     StateNode* find(int sceneID, const StoryState& s) const {
         for (StateNode* n = buckets[bucketOf(sceneID, s)]; n != NULL; n = n->next) {
             if (n->sceneID == sceneID && n->state.equals(s)) return n;
@@ -681,6 +741,7 @@ public:
 // ============================================================================
 // 6. PLAY MODE
 // ============================================================================
+// Play mode: remembers the current scene, the current state and the history stack used for undo.
 class StoryPlayer {
 private:
     const StoryGraph* graph;         // borrowed, not owned
@@ -702,6 +763,7 @@ public:
         started = false;
     }
 
+    // go to the start scene with an empty state and an empty history
     bool start() {
         if (graph == NULL) return false;
         if (graph->find(graph->startSceneID()) == NULL) return false;
@@ -716,7 +778,11 @@ public:
     int steps() const { return history.size(); }
     int currentSceneID() const { return sceneID; }
     const StoryState& currentState() const { return state; }
-    string historyText() const { return history.text(*graph); }
+    // history as text (empty if no story is attached)
+    string historyText() const {
+        if (graph == NULL) return "";
+        return history.text(*graph);
+    }
     int choiceSequence(int* out, int maxCount) const { return history.copyChoices(out, maxCount); }
 
     const Scene* currentScene() const {
@@ -729,6 +795,7 @@ public:
         const Scene* sc = currentScene();
         if (sc == NULL) return CHOOSE_NOT_STARTED;
         if (sc->isEnding) return CHOOSE_AT_ENDING;
+        // check everything first, so a wrong click never changes the game
         ChoiceNode* c = sc->choiceAt(position);
         if (c == NULL) return CHOOSE_BAD_NUMBER;
         if (!isAvailable(c, state)) return CHOOSE_LOCKED;
@@ -753,6 +820,7 @@ public:
     // keep only the first "keep" decisions
     bool rewindTo(int keep) {
         if (!started || keep < 0 || keep > history.size()) return false;
+        // undo again and again until only 'keep' decisions are left
         while (history.size() > keep) undo();
         return true;
     }
@@ -773,6 +841,7 @@ struct ExploreContext {
     ExploreContext() : sceneSeen(NULL), stuck(NULL), endingMask(0), visited(0) {}
 };
 
+// The analyzer only READS the graph. It never changes the story or the player's game.
 class StoryAnalyzer {
 private:
     const StoryGraph* g;             // borrowed, read only
@@ -784,6 +853,7 @@ private:
 
     // Simple DFS that only follows the arrows (conditions are ignored).
     void markReachable(int idx, bool* seen) const {
+        // mark this scene, then visit every scene it points to that is not marked yet
         seen[idx] = true;
         for (ChoiceNode* c = g->at(idx)->head; c != NULL; c = c->next) {
             int j = g->indexOf(c->dest);
@@ -796,6 +866,7 @@ private:
     // An arrow to a colour-1 scene is a loop.
     // An arrow to a colour-2 scene is just two branches meeting (NOT a loop).
     void cycleDFS(int idx, int* color, int* path, int depth, string& out, int& loops) const {
+        // this scene is now on the current path
         color[idx] = 1;
         path[depth] = idx;
         for (ChoiceNode* c = g->at(idx)->head; c != NULL; c = c->next) {
@@ -821,6 +892,7 @@ private:
                 cycleDFS(j, color, path, depth + 1, out, loops);
             }
         }
+        // done with this scene: take it off the current path
         color[idx] = 2;
     }
 
@@ -843,6 +915,7 @@ private:
             return;
         }
 
+        // try every choice that is available in this state
         bool anyChoice = false;
         for (ChoiceNode* c = sc->head; c != NULL; c = c->next) {
             if (!isAvailable(c, state)) continue;
@@ -862,14 +935,17 @@ private:
         explored = 0;
         if (g->indexOf(g->startSceneID()) < 0) return NULL;
 
+        // 'visited' stops us from queueing the same situation twice
         StateSet visited;
         SearchQueue queue;
         StoryState startState;
 
+        // the first node is the start scene with an empty state
         SearchNode* root = makeNode(g->startSceneID(), startState, NULL, 0, 0, allNodes);
         visited.insert(root->sceneID, startState);
         queue.enqueue(root);
 
+        // take the OLDEST node and add its new neighbours at the back, so routes with fewer choices are found first
         while (!queue.isEmpty()) {
             SearchNode* cur = queue.dequeue();
             explored++;
@@ -899,6 +975,7 @@ private:
         pathStates[depth] = state;
 
         const Scene* sc = g->find(sceneID);
+        // indent by depth so the tree is easy to read
         string pad(depth * 4, ' ');
         out += pad + "[Scene " + intToString(sceneID) + "] " + sc->title;
         if (sc->isEnding) {
@@ -961,6 +1038,7 @@ private:
     }
 
 public:
+    // give every ending its own bit, so a whole set of endings fits in one unsigned int
     StoryAnalyzer(const StoryGraph* graph) {
         g = graph;
         endingCount = 0;
@@ -980,6 +1058,7 @@ public:
     // ---------- validation report ----------
     string validate() const {
         int n = g->sceneCount();
+        // report 1: scenes with no choices, and choices that point to a scene that does not exist
         string out = "VALIDATION REPORT\n\n1) Broken links / dead ends\n";
         bool any = false;
 
@@ -1004,6 +1083,7 @@ public:
         bool* stuck = new bool[n + 1];
         for (int i = 0; i < n; i++) { structural[i] = false; seen[i] = false; stuck[i] = false; }
 
+        // two reachability checks from the start scene: arrows only, and arrows + conditions
         int start = g->indexOf(g->startSceneID());
         int states = 0;
         if (start >= 0) {
@@ -1016,6 +1096,7 @@ public:
             states = ctx.visited;
         }
 
+        // report 2: scenes that no arrow leads to
         out += "\n2) Scenes with no route from the start (arrows only)\n";
         any = false;
         for (int i = 0; i < n; i++) {
@@ -1026,6 +1107,7 @@ public:
         }
         if (!any) out += "   none\n";
 
+        // report 3: linked in the graph, but the conditions can never be met
         out += "\n3) Scenes with an arrow to them, but impossible to enter (conditions can never be met)\n";
         any = false;
         for (int i = 0; i < n; i++) {
@@ -1036,6 +1118,7 @@ public:
         }
         if (!any) out += "   none\n";
 
+        // report 4: scenes where some reachable state has no available choice
         out += "\n4) Scenes where the player can get STUCK (no available choice)\n";
         any = false;
         for (int i = 0; i < n; i++) {
@@ -1046,6 +1129,7 @@ public:
         }
         if (!any) out += "   none\n";
 
+        // report 5: loops found with the 3-colour DFS
         out += "\n5) Loops (hubs you can return to are normal, but check for accidental ones)\n";
         int loops = 0;
         if (start >= 0) {
@@ -1070,6 +1154,7 @@ public:
         ExploreContext ctx;
         explore(sceneID, state, ctx);
 
+        // a mask with one bit for every ending of the story
         unsigned int allEndings = 0;
         for (int i = 0; i < endingCount; i++) allEndings = allEndings | (1u << i);
 
@@ -1087,6 +1172,7 @@ public:
 
         SearchNode* allNodes = NULL;
         int explored;
+        // BFS finds the route with the fewest choices
         SearchNode* found = bfs(targetID, allNodes, explored);
         string out;
 
@@ -1128,6 +1214,7 @@ public:
         if (g->indexOf(g->startSceneID()) < 0) return "No start scene.\n";
 
         SearchNode* allNodes = NULL;
+        // 'all' will hold every situation the player can really reach
         StateSet all;
 
         // PHASE 1: BFS finds every reachable (scene, state) situation
@@ -1236,6 +1323,7 @@ public:
     // ---------- decision tree of a small part of the story ----------
     string tree(int sceneID, StoryState state, int maxDepth) const {
         if (g->find(sceneID) == NULL) return "That scene does not exist.\n";
+        // the tree grows very fast, so the depth is limited
         if (maxDepth > 6) maxDepth = 6;
 
         StoryState pathStates[8];
@@ -1253,11 +1341,13 @@ public:
 
         StoryState state;
         int sceneID = g->startSceneID();
+        // replay: start from the beginning with an empty state and follow the given choice IDs one by one
         string out = "REPLAY\nStart: scene " + intToString(sceneID) + "\n       " + stateText(*g, state) + "\n";
 
         for (int i = 0; i < n; i++) {
             const Scene* sc = g->find(sceneID);
             string step = "Step " + intToString(i + 1) + ": ";
+            // a step is only valid if the story is not over, the choice exists, and it is not locked
             if (sc->isEnding) return out + step + "the story already ended.\n";
 
             const ChoiceNode* c = sc->choiceByID(ids[i]);
@@ -1286,7 +1376,9 @@ public:
 // 8. STORY CONTENT  (only this part is story specific)
 // ============================================================================
 
+// Story 1: The Lighthouse (5 endings). The best ending needs the keeper rescued AND a score of 60.
 void buildLighthouse(StoryGraph& g) {
+    // items and flags: the number we get back is the slot used in the state arrays
     const int KEY = g.addItem("Brass Key");
     const int JOURNAL = g.addItem("Keeper's Journal");
     const int FLARE = g.addItem("Signal Flare");
@@ -1295,6 +1387,7 @@ void buildLighthouse(StoryGraph& g) {
     const int SAVED = g.addFlag("Keeper rescued");
     const int LAMP = g.addFlag("Lamp repaired");
 
+    // the scenes (the last two arguments say if it is an ending, and its name)
     g.addScene(1, "Blackwater Point", "Your boat leaves you on a rain-lashed rock. The lighthouse above is dark; no signal for two nights. The keeper's cottage is to the left, a fisherman mends nets on the pier, and the tower door is ahead.", false);
     g.addScene(2, "The Keeper's Cottage", "A cold kitchen, a half-eaten meal, a bed never slept in. A drawer hangs open and a journal lies under the table.", false);
     g.addScene(3, "The Pier", "An old fisherman studies you. 'Nobody goes up there since the keeper vanished,' he mutters.", false);
@@ -1311,11 +1404,13 @@ void buildLighthouse(StoryGraph& g) {
     g.addScene(14, "A Red Star at Sea", "Your flare tears across the sky. Boats find you before dawn, but the mystery stays unsolved.", true, "Flare Rescue");
     g.setStart(1);
 
+    // scenes whose text changes after earlier decisions
     g.setAlt(4, "Grateful for the meal, he lowers his voice: a light in the cellar window two nights ago. Then he holds out an old signal flare.", COND_FLAG, TRUSTED);
     g.setAlt(5, "The tower door stands open, rain blowing across the threshold.", COND_FLAG, DOOR);
     g.setAlt(7, "The journal's diagram shows exactly where the gear train was sabotaged.", COND_ITEM, JOURNAL);
     g.setAlt(8, "The cage hangs open. The keeper leans on you, weak but alive.", COND_FLAG, SAVED);
 
+    // the choices (the edges): ->need... adds a condition, ->give/->add... adds an effect
     g.addChoice(1, "Search the keeper's cottage", 2);
     g.addChoice(1, "Talk to the old fisherman on the pier", 3);
     g.addChoice(1, "Go to the lighthouse door", 5);
@@ -1348,7 +1443,9 @@ void buildLighthouse(StoryGraph& g) {
     g.addChoice(9, "Rest with the keeper until dawn", 11)->needFlag(SAVED)->maxScore(59);
 }
 
+// Story 2: Deadline Night at FAST (4 endings). Full Marks needs the USB backup AND a score of 50.
 void buildDeadline(StoryGraph& g) {
+    // items and flags of this story
     const int USB = g.addItem("USB Drive");
     const int CHARGER = g.addItem("Laptop Charger");
     const int CHAI = g.addItem("Cup of Chai");
@@ -1357,6 +1454,7 @@ void buildDeadline(StoryGraph& g) {
     const int SLIDES = g.addFlag("Slides ready");
     const int BACKUP = g.addFlag("Backed up on USB");
 
+    // the scenes
     g.addScene(1, "Hostel Room, 11 PM", "The project demo is at 9 AM. Your laptop is at 5%, the code segfaults, and Instagram is calling.", false);
     g.addScene(2, "Your Backpack", "Under a pile of notes you find a few useful things.", false);
     g.addScene(3, "The CS Lab", "The lab is open until 2 AM. One working socket glows in the corner.", false);
@@ -1370,9 +1468,11 @@ void buildDeadline(StoryGraph& g) {
     g.addScene(11, "Blackout", "Your laptop dies at 0%, taking the unsaved code with it.", true, "Blackout");
     g.setStart(1);
 
+    // alternative texts
     g.setAlt(3, "Your code compiles and the lab hums quietly around you.", COND_FLAG, CODE);
     g.setAlt(4, "Hamza waves you over. 'Ready when you are, bro.'", COND_FLAG, HELP);
 
+    // the choices
     g.addChoice(1, "Dig through your backpack", 2);
     g.addChoice(1, "Walk to the CS lab", 3);
     g.addChoice(1, "Visit the chai stall", 4);
@@ -1399,13 +1499,16 @@ void buildDeadline(StoryGraph& g) {
     g.addChoice(7, "Plug the laptop straight into the projector", 10)->needNoFlag(BACKUP);
 }
 
+// Story 3: The Haveli of Whispers (3 endings). Rescuing the cousin needs the spirit calmed AND a score of 40.
 void buildHaveli(StoryGraph& g) {
+    // items and flags of this story
     const int LANTERN = g.addItem("Lantern");
     const int MAP = g.addItem("Old Map");
     const int RING = g.addItem("Silver Ring");
     const int SECRET = g.addFlag("Hidden door found");
     const int CALM = g.addFlag("Spirit calmed");
 
+    // the scenes
     g.addScene(1, "The Haveli Gate", "Midnight. Your cousin went into this abandoned haveli three days ago and never came out.", false);
     g.addScene(2, "The Courtyard", "A dry well, a cracked fountain, and a lantern hanging from a post.", false);
     g.addScene(3, "Servants' Quarters", "Rotten beds and one locked-looking trunk.", false);
@@ -1418,9 +1521,11 @@ void buildHaveli(StoryGraph& g) {
     g.addScene(10, "Claimed by the Haveli", "The doors slam. The haveli keeps what it has taken.", true, "Claimed by the Haveli");
     g.setStart(1);
 
+    // alternative texts
     g.setAlt(4, "Your lantern shows a portrait whose eyes seem to follow you, and a staircase behind it.", COND_ITEM, LANTERN);
     g.setAlt(7, "The spirit bows its head and lets you pass to your cousin.", COND_FLAG, CALM);
 
+    // the choices
     g.addChoice(1, "Cross the courtyard", 2);
     g.addChoice(1, "Check the servants' quarters", 3);
     g.addChoice(1, "Enter the main hall", 4);
@@ -1450,6 +1555,7 @@ void buildHaveli(StoryGraph& g) {
 
 // A story with MISTAKES on purpose, so the analyzer has something to find.
 void buildFaulty(StoryGraph& g) {
+    // the Golden Idol is never given anywhere, so the vault can never be opened
     const int IDOL = g.addItem("Golden Idol");
     const int BURNED = g.addFlag("Bridge burned");
 
@@ -1482,6 +1588,7 @@ const char* STORY_NAMES[STORY_COUNT] = {
     "Faulty Demo Story (for the analyzer)"
 };
 
+// builds a new graph for the chosen story (whoever calls this must delete it later)
 StoryGraph* createStory(int n) {
     StoryGraph* g = new StoryGraph();
     if (n == 0) buildLighthouse(*g);
@@ -1555,6 +1662,7 @@ string storyListing(const StoryGraph& g) {
     return r;
 }
 
+// game loop of the console version: show the scene, read a command, repeat
 void playConsole(StoryGraph& g, StoryPlayer& p, bool fresh) {
     if (fresh || !p.isStarted()) {
         if (!p.start()) { cout << "No valid start scene.\n"; return; }
@@ -1581,6 +1689,7 @@ void playConsole(StoryGraph& g, StoryPlayer& p, bool fresh) {
         if (!getline(cin, in)) return;
         if (in == "q") return;
 
+        // commands: u = undo, h = history, r = rewind. Anything else must be a choice number.
         if (in == "u") {
             if (!p.undo()) { cout << "Nothing to undo.\n"; redraw = false; }
         }
@@ -1615,6 +1724,7 @@ void playConsole(StoryGraph& g, StoryPlayer& p, bool fresh) {
     }
 }
 
+// analyzer menu: every option calls one function of StoryAnalyzer
 void analyzerConsole(StoryGraph& g, StoryPlayer& p) {
     StoryAnalyzer an(&g);
     while (true) {
@@ -1666,6 +1776,7 @@ void analyzerConsole(StoryGraph& g, StoryPlayer& p) {
     }
 }
 
+// main menu of the console version. The graph is created here and deleted before the program ends.
 int main() {
     StoryGraph* g = createStory(0);
     StoryPlayer player(g);
@@ -1702,360 +1813,833 @@ int main() {
 
 
 // ============================================================================
-// 10. WINDOWS GUI  (dark mode by default, plain Win32)
+// 10. WINDOWS GUI  (a small game screen, drawn by hand with GDI)
 // ============================================================================
-// The GUI only shows things. All the real work is done by StoryPlayer and
-// StoryAnalyzer above.
+// There are no normal Windows buttons here. Everything is painted by us and
+// every clickable thing is stored as a "hit box" (a rectangle + an action).
+// When the mouse is clicked we look for the hit box under the mouse.
+//
+// Three screens:   MENU (pick a story)  ->  GAME  ->  TOOLS (the analyzer)
 #ifdef GUI
 
-// ----- ids of the controls -----
-const int ID_STORYLIST = 101;
-const int ID_NEW = 102;
-const int ID_THEME = 103;
-const int ID_CHOICES = 104;
-const int ID_CHOOSE = 105;
-const int ID_UNDO = 106;
-const int ID_HISTORY = 107;
-const int ID_REWIND = 108;
-const int ID_TARGETS = 109;
-const int ID_SHORTEST = 110;
-const int ID_VALIDATE = 111;
-const int ID_ENDINGS = 112;
-const int ID_LOCKS = 113;
-const int ID_TREE = 114;
-const int ID_REPLAY = 115;
+const int SCREEN_MENU = 0;
+const int SCREEN_GAME = 1;
+const int SCREEN_TOOLS = 2;
 
-// ----- colours -----
+// what a click can do
+const int ACT_PLAY = 1;        // arg = story number
+const int ACT_CHOOSE = 2;      // arg = choice position (1, 2, 3 ...)
+const int ACT_UNDO = 3;
+const int ACT_REWIND = 4;      // arg = how many decisions to keep
+const int ACT_MENU = 5;
+const int ACT_TOOLS = 6;
+const int ACT_BACK = 7;        // from the tools back to the game
+const int ACT_THEME = 8;
+const int ACT_RESTART = 9;
+const int ACT_SKIP = 10;       // show the whole scene text at once
+const int ACT_VALIDATE = 11;
+const int ACT_ENDINGS = 12;
+const int ACT_LOCKS = 13;
+const int ACT_TREE = 14;
+const int ACT_REPLAY = 15;
+const int ACT_SHORTEST = 16;   // arg = scene ID of the ending
+
+const int WIN_W = 1000;
+const int WIN_H = 720;
+const int MAX_HITS = 80;
+const int TIMER_ID = 1;
+const int ID_OUTPUT = 201;
+
+// font numbers
+const int F_SMALL = 0;
+const int F_NORMAL = 1;
+const int F_BOLD = 2;
+const int F_TEXT = 3;          // story text
+const int F_BIG = 4;
+const int F_TITLE = 5;
+const int F_HUGE = 6;
+const int F_MONO = 7;
+const int FONT_COUNT = 8;
+
+const COLORREF WHITE = RGB(255, 255, 255);
+const COLORREF BLACK = RGB(0, 0, 0);
+
+// ----- colours (dark theme is the default) -----
 struct Theme {
-    COLORREF back;          // window background
-    COLORREF panel;         // text boxes and lists
-    COLORREF text;
-    COLORREF button;
-    COLORREF buttonDown;    // button while it is pressed
+    COLORREF back, bar, card, cardHover, line, text, dim, accent, good, bad, gold, locked;
 };
-Theme darkTheme  = { RGB(28, 28, 34),   RGB(40, 41, 52),   RGB(228, 230, 240), RGB(84, 104, 190), RGB(60, 76, 150) };
-Theme lightTheme = { RGB(238, 240, 246), RGB(255, 255, 255), RGB(25, 25, 32),    RGB(60, 110, 200), RGB(40, 80, 160) };
+Theme darkTheme = { RGB(18, 18, 26), RGB(26, 27, 40), RGB(38, 40, 60), RGB(56, 60, 96), RGB(70, 74, 110),
+                    RGB(235, 236, 245), RGB(140, 144, 170), RGB(110, 130, 255), RGB(80, 210, 130),
+                    RGB(240, 90, 100), RGB(255, 205, 80), RGB(28, 29, 42) };
+Theme lightTheme = { RGB(232, 235, 245), RGB(250, 251, 255), RGB(255, 255, 255), RGB(222, 230, 255), RGB(190, 196, 215),
+                     RGB(28, 30, 45), RGB(105, 110, 135), RGB(70, 100, 230), RGB(30, 160, 90),
+                     RGB(215, 60, 70), RGB(210, 150, 20), RGB(214, 217, 228) };
 
-// ----- everything the window needs -----
+// colours used for the scene banners and the story cards
+COLORREF palette[6] = { RGB(60, 80, 200), RGB(150, 60, 170), RGB(40, 140, 150),
+                        RGB(200, 100, 50), RGB(60, 150, 90), RGB(180, 60, 90) };
+
+struct HitBox {
+    RECT r;
+    int action;
+    int arg;
+};
+
 struct GuiApp {
     StoryGraph* graph;
     StoryPlayer player;
+    int screen;
+    int storyIndex;                  // which story is being played
     bool darkMode;
-    HBRUSH backBrush, panelBrush;
-    HFONT uiFont, headFont, monoFont;
-    HWND window, storyList, sceneBox, choiceList, historyList, targetList, outputBox, themeButton;
+    HFONT fonts[FONT_COUNT];
+    HBRUSH panelBrush;               // used for the analyzer text box
+    HWND window, output;
+    HitBox hits[MAX_HITS];           // everything clickable on the screen right now
+    int hitCount;
+    int mouseX, mouseY;
+    int typed;                       // how many letters of the scene text are visible
+    int shownScore;                  // score on the bar (slowly moves to the real score)
+    string toast;                    // small popup message ("+10 score  Got Brass Key")
+    int toastTicks;
+    bool toastGood;
+    bool endingFound[STORY_COUNT][MAX_ENDINGS];   // endings the player has seen (per story)
+    int endingTotal[STORY_COUNT];
+    bool newEnding;
 
     GuiApp() : player(NULL) {
         graph = NULL;
+        screen = SCREEN_MENU;
+        storyIndex = 0;
         darkMode = true;
-        backBrush = NULL; panelBrush = NULL;
-        uiFont = NULL; headFont = NULL; monoFont = NULL;
-        window = NULL; storyList = NULL; sceneBox = NULL; choiceList = NULL;
-        historyList = NULL; targetList = NULL; outputBox = NULL; themeButton = NULL;
+        for (int i = 0; i < FONT_COUNT; i++) fonts[i] = NULL;
+        panelBrush = NULL;
+        window = NULL;
+        output = NULL;
+        hitCount = 0;
+        mouseX = -1;
+        mouseY = -1;
+        typed = 0;
+        shownScore = 0;
+        toastTicks = 0;
+        toastGood = true;
+        newEnding = false;
+        for (int i = 0; i < STORY_COUNT; i++) {
+            endingTotal[i] = 0;
+            for (int k = 0; k < MAX_ENDINGS; k++) endingFound[i][k] = false;
+        }
     }
 };
-GuiApp* gApp = NULL;        // global pointer (the window procedure cannot get extra arguments)
+GuiApp* gApp = NULL;        // global, because the window procedure cannot get extra arguments
 
-const Theme& currentTheme() {
+const Theme& theme() {
     if (gApp->darkMode) return darkTheme;
     return lightTheme;
 }
 
-// (re)creates the two background brushes for the current theme
-void makeBrushes() {
-    if (gApp->backBrush != NULL) DeleteObject(gApp->backBrush);
-    if (gApp->panelBrush != NULL) DeleteObject(gApp->panelBrush);
-    gApp->backBrush = CreateSolidBrush(currentTheme().back);
-    gApp->panelBrush = CreateSolidBrush(currentTheme().panel);
+// ----------------------------------------------------------------------------
+// small drawing helpers
+// ----------------------------------------------------------------------------
+
+// colour between a and b (percent = how much of b, 0..100)
+COLORREF mix(COLORREF a, COLORREF b, int percent) {
+    int r = GetRValue(a) + (GetRValue(b) - GetRValue(a)) * percent / 100;
+    int g = GetGValue(a) + (GetGValue(b) - GetGValue(a)) * percent / 100;
+    int bl = GetBValue(a) + (GetBValue(b) - GetBValue(a)) * percent / 100;
+    return RGB(r, g, bl);
 }
 
-// ----- small helper functions -----
-// Windows wants "\r\n" for new lines in text boxes
-string toCRLF(const string& s) {
-    string r = "";
-    for (size_t i = 0; i < s.size(); i++) {
-        if (s[i] == '\n') r += "\r\n";
-        else r += s[i];
+void fillBox(HDC dc, int x, int y, int w, int h, COLORREF color) {
+    RECT r;
+    r.left = x; r.top = y; r.right = x + w; r.bottom = y + h;
+    HBRUSH brush = CreateSolidBrush(color);
+    FillRect(dc, &r, brush);
+    DeleteObject(brush);
+}
+
+// top-to-bottom gradient made of thin strips
+void gradientBox(HDC dc, int x, int y, int w, int h, COLORREF top, COLORREF bottom) {
+    for (int i = 0; i < h; i += 2) {
+        int step = h - i;
+        if (step > 2) step = 2;
+        fillBox(dc, x, y + i, w, step, mix(top, bottom, i * 100 / h));
     }
-    return r;
+}
+
+void roundBox(HDC dc, int x, int y, int w, int h, int radius, COLORREF fill, COLORREF border) {
+    HPEN pen = CreatePen(PS_SOLID, 1, border);
+    HBRUSH brush = CreateSolidBrush(fill);
+    HGDIOBJ oldPen = SelectObject(dc, pen);
+    HGDIOBJ oldBrush = SelectObject(dc, brush);
+    RoundRect(dc, x, y, x + w, y + h, radius, radius);
+    SelectObject(dc, oldPen);
+    SelectObject(dc, oldBrush);
+    DeleteObject(pen);
+    DeleteObject(brush);
+}
+
+void circle(HDC dc, int cx, int cy, int radius, COLORREF fill, COLORREF border) {
+    HPEN pen = CreatePen(PS_SOLID, 1, border);
+    HBRUSH brush = CreateSolidBrush(fill);
+    HGDIOBJ oldPen = SelectObject(dc, pen);
+    HGDIOBJ oldBrush = SelectObject(dc, brush);
+    Ellipse(dc, cx - radius, cy - radius, cx + radius, cy + radius);
+    SelectObject(dc, oldPen);
+    SelectObject(dc, oldBrush);
+    DeleteObject(pen);
+    DeleteObject(brush);
+}
+
+void drawStar(HDC dc, int cx, int cy, int radius, COLORREF fill, COLORREF border) {
+    POINT p[10];
+    for (int i = 0; i < 10; i++) {
+        double angle = -3.14159265 / 2 + i * 3.14159265 / 5;
+        int rad = (i % 2 == 0) ? radius : radius * 45 / 100;      // outer and inner points
+        p[i].x = cx + (int)(cos(angle) * rad);
+        p[i].y = cy + (int)(sin(angle) * rad);
+    }
+    HPEN pen = CreatePen(PS_SOLID, 2, border);
+    HBRUSH brush = CreateSolidBrush(fill);
+    HGDIOBJ oldPen = SelectObject(dc, pen);
+    HGDIOBJ oldBrush = SelectObject(dc, brush);
+    Polygon(dc, p, 10);
+    SelectObject(dc, oldPen);
+    SelectObject(dc, oldBrush);
+    DeleteObject(pen);
+    DeleteObject(brush);
+}
+
+void drawText(HDC dc, int font, COLORREF color, const string& s, int x, int y, int w, int h, UINT flags) {
+    RECT r;
+    r.left = x; r.top = y; r.right = x + w; r.bottom = y + h;
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, color);
+    HGDIOBJ oldFont = SelectObject(dc, gApp->fonts[font]);
+    DrawTextA(dc, s.c_str(), -1, &r, flags);
+    SelectObject(dc, oldFont);
+}
+
+int textWidth(HDC dc, int font, const string& s) {
+    HGDIOBJ oldFont = SelectObject(dc, gApp->fonts[font]);
+    SIZE size;
+    GetTextExtentPoint32A(dc, s.c_str(), (int)s.size(), &size);
+    SelectObject(dc, oldFont);
+    return size.cx;
+}
+
+HFONT makeFont(int size, bool bold, const char* name) {
+    return CreateFontA(-size, 0, 0, 0, bold ? FW_BOLD : FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, name);
+}
+
+// ----------------------------------------------------------------------------
+// clickable things
+// ----------------------------------------------------------------------------
+bool isHover(int x, int y, int w, int h) {
+    return gApp->mouseX >= x && gApp->mouseX < x + w && gApp->mouseY >= y && gApp->mouseY < y + h;
+}
+
+// remember a rectangle that can be clicked
+void addHit(int x, int y, int w, int h, int action, int arg) {
+    if (gApp->hitCount >= MAX_HITS) return;
+    HitBox& hb = gApp->hits[gApp->hitCount];
+    hb.r.left = x; hb.r.top = y; hb.r.right = x + w; hb.r.bottom = y + h;
+    hb.action = action;
+    hb.arg = arg;
+    gApp->hitCount++;
+}
+
+// a normal rounded button (it also registers its hit box)
+void drawButton(HDC dc, const string& label, int x, int y, int w, int h, int action, int arg, bool primary) {
+    const Theme& t = theme();
+    bool hover = isHover(x, y, w, h);
+    COLORREF fill = primary ? t.accent : t.card;
+    if (hover) fill = primary ? mix(t.accent, WHITE, 20) : t.cardHover;
+    roundBox(dc, x, y, w, h, 14, fill, primary ? fill : t.line);
+    drawText(dc, F_BOLD, primary ? WHITE : t.text, label, x, y, w, h, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    addHit(x, y, w, h, action, arg);
+}
+
+// ----------------------------------------------------------------------------
+// game helpers (toast, endings, refresh)
+// ----------------------------------------------------------------------------
+void setToast(const string& text, bool good) {
+    gApp->toast = text;
+    gApp->toastGood = good;
+    gApp->toastTicks = 100;                  // about 3 seconds
+}
+
+// tells the player what a choice changed
+void makeToast(const StoryState& before, const StoryState& after) {
+    GuiApp* a = gApp;
+    string t = "";
+    int diff = after.score - before.score;
+    if (diff != 0) {
+        if (diff > 0) t += "+";
+        t += intToString(diff) + " score";
+    }
+    for (int i = 0; i < MAX_ITEMS; i++) {
+        if (!before.items[i] && after.items[i]) { if (t != "") t += "    "; t += "Got " + a->graph->itemName(i); }
+        if (before.items[i] && !after.items[i]) { if (t != "") t += "    "; t += "Lost " + a->graph->itemName(i); }
+    }
+    for (int i = 0; i < MAX_FLAGS; i++) {
+        if (!before.flags[i] && after.flags[i]) { if (t != "") t += "    "; t += a->graph->flagName(i) + "!"; }
+    }
+    if (t == "") { a->toastTicks = 0; return; }
+    setToast(t, diff >= 0);
+}
+
+// which ending is this? (0 = first ending scene of the story, 1 = second ...)
+int endingNumber(const StoryGraph& g, int sceneID) {
+    int k = 0;
+    for (int i = 0; i < g.sceneCount(); i++) {
+        if (g.at(i)->isEnding) {
+            if (g.at(i)->id == sceneID) return k;
+            k++;
+        }
+    }
+    return -1;
+}
+
+// called after every move (choose / undo / rewind / new game)
+void guiRefresh() {
+    GuiApp* a = gApp;
+    a->typed = 0;                            // the scene text types itself out again
+    a->newEnding = false;
+    const Scene* sc = a->player.currentScene();
+    if (sc != NULL && sc->isEnding) {
+        int k = endingNumber(*a->graph, sc->id);
+        if (k >= 0 && !a->endingFound[a->storyIndex][k]) {
+            a->endingFound[a->storyIndex][k] = true;
+            a->newEnding = true;
+        }
+    }
 }
 
 void setText(HWND box, const string& s) {
-    SetWindowTextA(box, toCRLF(s).c_str());
-}
-
-// puts every line of "text" into the list box as its own row
-void fillList(HWND list, const string& text) {
-    SendMessageA(list, LB_RESETCONTENT, 0, 0);
-    string line = "";
-    for (size_t i = 0; i <= text.size(); i++) {
-        if (i == text.size() || text[i] == '\n') {
-            if (!line.empty()) SendMessageA(list, LB_ADDSTRING, 0, (LPARAM)line.c_str());
-            line = "";
-        } else {
-            line += text[i];
-        }
+    string r = "";
+    for (size_t i = 0; i < s.size(); i++) {      // Windows wants \r\n in text boxes
+        if (s[i] == '\n') r += "\r\n";
+        else r += s[i];
     }
+    SetWindowTextA(box, r.c_str());
 }
 
-HWND makeControl(HWND parent, const char* className, const char* text, DWORD style,
-                 int x, int y, int w, int h, int id, HFONT font) {
-    HWND c = CreateWindowA(className, text, WS_CHILD | WS_VISIBLE | style, x, y, w, h,
-                           parent, (HMENU)(INT_PTR)id, GetModuleHandleA(NULL), NULL);
-    SendMessageA(c, WM_SETFONT, (WPARAM)font, TRUE);
-    return c;
-}
-
-HWND makeLabel(HWND parent, const char* text, int x, int y, int w) {
-    return makeControl(parent, "STATIC", text, 0, x, y, w, 22, 0, gApp->headFont);
-}
-
-// BS_OWNERDRAW = we draw the button ourselves (so it can be dark)
-HWND makeButton(HWND parent, const char* text, int x, int y, int w, int h, int id) {
-    return makeControl(parent, "BUTTON", text, BS_OWNERDRAW, x, y, w, h, id, gApp->uiFont);
-}
-
-HWND makeList(HWND parent, int x, int y, int w, int h, int id) {
-    HWND list = makeControl(parent, "LISTBOX", "", WS_BORDER | WS_VSCROLL | WS_HSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
-                            x, y, w, h, id, gApp->uiFont);
-    SendMessageA(list, LB_SETHORIZONTALEXTENT, 1200, 0);     // allows scrolling for long lines
-    return list;
-}
-
-HWND makeTextBox(HWND parent, int x, int y, int w, int h, HFONT font) {
-    return makeControl(parent, "EDIT", "", WS_BORDER | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
-                       x, y, w, h, 0, font);
-}
-
-// draws one owner-drawn button
-void drawButton(DRAWITEMSTRUCT* d) {
-    bool pressed = (d->itemState & ODS_SELECTED) != 0;
-    HBRUSH fill = CreateSolidBrush(pressed ? currentTheme().buttonDown : currentTheme().button);
-    FillRect(d->hDC, &d->rcItem, fill);
-    DeleteObject(fill);
-
-    char text[100];
-    GetWindowTextA(d->hwndItem, text, 100);
-    SetBkMode(d->hDC, TRANSPARENT);
-    SetTextColor(d->hDC, RGB(255, 255, 255));
-    HGDIOBJ oldFont = SelectObject(d->hDC, gApp->uiFont);
-    DrawTextA(d->hDC, text, -1, &d->rcItem, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    SelectObject(d->hDC, oldFont);
-}
-
-// ----- updating the screen -----
-void guiRefresh() {
+void showScreen(int screen) {
     GuiApp* a = gApp;
-    const Scene* sc = a->player.currentScene();
-    if (sc == NULL) {
-        setText(a->sceneBox, "Pick a story and press New Game.");
-        fillList(a->choiceList, "");
-        fillList(a->historyList, "");
-        return;
-    }
-
-    setText(a->sceneBox, sceneHeader(*a->graph, sc, a->player.currentState()));
-
-    string choices = "";
-    if (!sc->isEnding) {
-        int pos = 1;
-        for (ChoiceNode* c = sc->head; c != NULL; c = c->next) {
-            choices += intToString(pos) + ") " + choiceLine(*a->graph, c, a->player.currentState()) + "\n";
-            pos++;
-        }
-    }
-    fillList(a->choiceList, choices);
-
-    fillList(a->historyList, "0. (start of the story)\n" + a->player.historyText());
-    SendMessageA(a->historyList, LB_SETCURSEL, a->player.steps(), 0);   // highlight the current step
+    a->screen = screen;
+    ShowWindow(a->output, screen == SCREEN_TOOLS ? SW_SHOW : SW_HIDE);
+    SetFocus(a->window);
+    InvalidateRect(a->window, NULL, FALSE);
 }
 
-void guiNewGame() {
+void startStory(int index) {
     GuiApp* a = gApp;
-    int s = (int)SendMessageA(a->storyList, LB_GETCURSEL, 0, 0);
-    if (s < 0) s = 0;
-
     a->player.attach(NULL);          // forget the old graph BEFORE deleting it
     delete a->graph;
-    a->graph = createStory(s);
+    a->graph = createStory(index);
     a->player.attach(a->graph);
     a->player.start();
-
-    // fill the "shortest route" list with the endings of this story
-    SendMessageA(a->targetList, LB_RESETCONTENT, 0, 0);
-    for (int i = 0; i < a->graph->sceneCount(); i++) {
-        const Scene* sc = a->graph->at(i);
-        if (!sc->isEnding) continue;
-        string label = "Scene " + intToString(sc->id) + ": " + sc->endingName;
-        int row = (int)SendMessageA(a->targetList, LB_ADDSTRING, 0, (LPARAM)label.c_str());
-        SendMessageA(a->targetList, LB_SETITEMDATA, row, sc->id);     // remember the scene ID in the row
-    }
-    SendMessageA(a->targetList, LB_SETCURSEL, 0, 0);
-
-    setText(a->outputBox, "");
+    a->storyIndex = index;
+    a->shownScore = 0;
+    a->toastTicks = 0;
+    setText(a->output, "Pick an analysis above.\n\nThe analyzer checks the whole story, not just the path you played.");
     guiRefresh();
+    showScreen(SCREEN_GAME);
 }
 
-void guiChoose() {
+void guiChoose(int position) {
     GuiApp* a = gApp;
-    int sel = (int)SendMessageA(a->choiceList, LB_GETCURSEL, 0, 0);
-    if (sel == LB_ERR) {
-        MessageBoxA(a->window, "Select a choice first.", "Story", MB_OK);
-        return;
-    }
-
     const Scene* sc = a->player.currentScene();
-    int result = a->player.choose(sel + 1);
-    if (result == CHOOSE_LOCKED && sc != NULL) {
-        string why = lockedWhy(*a->graph, sc->choiceAt(sel + 1), a->player.currentState());
-        MessageBoxA(a->window, ("Locked: " + why).c_str(), "Story", MB_OK);
+    if (sc == NULL || sc->isEnding) return;
+
+    // while the text is still typing, a click only shows the full text
+    if (a->typed < (int)sc->textFor(a->player.currentState()).size()) { a->typed = 100000; return; }
+
+    StoryState before = a->player.currentState();
+    int result = a->player.choose(position);
+    if (result == CHOOSE_OK) {
+        makeToast(before, a->player.currentState());
+        guiRefresh();
+    }
+    else if (result == CHOOSE_LOCKED) {
+        setToast("Locked: " + lockedWhy(*a->graph, sc->choiceAt(position), before), false);
     }
     else if (result == CHOOSE_BROKEN_LINK) {
-        MessageBoxA(a->window, "Story data error: this choice leads to a missing scene.", "Story", MB_OK);
+        setToast("Story data error: this choice leads to a missing scene", false);
     }
-    guiRefresh();
 }
 
-void guiAnalyze(int buttonID) {
+void toggleTheme() {
+    GuiApp* a = gApp;
+    a->darkMode = !a->darkMode;
+    if (a->panelBrush != NULL) DeleteObject(a->panelBrush);
+    a->panelBrush = CreateSolidBrush(theme().card);
+    RedrawWindow(a->window, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN);
+}
+
+void guiAnalyze(int action, int arg) {
     GuiApp* a = gApp;
     if (a->graph == NULL) return;
     StoryAnalyzer an(a->graph);
     string out = "";
-
-    if (buttonID == ID_VALIDATE) {
-        out = an.validate();
-    }
-    else if (buttonID == ID_LOCKS) {
-        out = an.locks();
-    }
-    else if (buttonID == ID_SHORTEST) {
-        int sel = (int)SendMessageA(a->targetList, LB_GETCURSEL, 0, 0);
-        if (sel == LB_ERR) out = "Select an ending in the list first.";
-        else out = an.shortestTo((int)SendMessageA(a->targetList, LB_GETITEMDATA, sel, 0));
-    }
-    else if (!a->player.isStarted()) {
-        out = "Start a game first.";
-    }
-    else if (buttonID == ID_ENDINGS) {
-        out = an.endingsFrom(a->player.currentSceneID(), a->player.currentState());
-    }
-    else if (buttonID == ID_TREE) {
-        out = an.tree(a->player.currentSceneID(), a->player.currentState(), 3);
-    }
-    else if (buttonID == ID_REPLAY) {
+    if (action == ACT_VALIDATE) out = an.validate();
+    else if (action == ACT_LOCKS) out = an.locks();
+    else if (action == ACT_SHORTEST) out = an.shortestTo(arg);
+    else if (action == ACT_ENDINGS) out = an.endingsFrom(a->player.currentSceneID(), a->player.currentState());
+    else if (action == ACT_TREE) out = an.tree(a->player.currentSceneID(), a->player.currentState(), 3);
+    else if (action == ACT_REPLAY) {
         int ids[MAX_REPLAY];
         int n = a->player.choiceSequence(ids, MAX_REPLAY);
         if (n <= 0) out = "Make some decisions first, then replay them here.";
         else out = an.replay(ids, n);
     }
-    setText(a->outputBox, out);
+    setText(a->output, out);
 }
 
-// ----- the window procedure (handles all messages) -----
+void doAction(int action, int arg) {
+    GuiApp* a = gApp;
+    if (action == ACT_PLAY) startStory(arg);
+    else if (action == ACT_CHOOSE) guiChoose(arg);
+    else if (action == ACT_UNDO) { if (a->player.undo()) guiRefresh(); }
+    else if (action == ACT_REWIND) { a->player.rewindTo(arg); guiRefresh(); }
+    else if (action == ACT_MENU) showScreen(SCREEN_MENU);
+    else if (action == ACT_TOOLS) showScreen(SCREEN_TOOLS);
+    else if (action == ACT_BACK) showScreen(SCREEN_GAME);
+    else if (action == ACT_THEME) toggleTheme();
+    else if (action == ACT_RESTART) startStory(a->storyIndex);
+    else if (action == ACT_SKIP) a->typed = 100000;
+    else guiAnalyze(action, arg);
+}
+
+// ----------------------------------------------------------------------------
+// drawing the screens
+// ----------------------------------------------------------------------------
+
+// top bar: menu button, score bar, inventory slots, undo / tools / theme
+void drawHud(HDC dc) {
+    GuiApp* a = gApp;
+    const Theme& t = theme();
+    const StoryState& st = a->player.currentState();
+
+    fillBox(dc, 0, 0, WIN_W, 70, t.bar);
+    fillBox(dc, 0, 70, WIN_W, 1, t.line);
+    drawButton(dc, "Menu", 10, 14, 76, 42, ACT_MENU, 0, false);
+
+    // score bar (green = good, red = bad)
+    drawText(dc, F_SMALL, t.dim, "SCORE", 100, 5, 100, 18, DT_LEFT | DT_SINGLELINE);
+    roundBox(dc, 100, 26, 240, 30, 14, t.card, t.line);
+    if (a->shownScore > 0) {
+        int w = 240 * a->shownScore / SCORE_MAX;
+        if (w < 16) w = 16;
+        COLORREF c;
+        if (a->shownScore < 50) c = mix(t.bad, t.gold, a->shownScore * 2);
+        else c = mix(t.gold, t.good, (a->shownScore - 50) * 2);
+        roundBox(dc, 100, 26, w, 30, 14, c, c);
+    }
+    drawText(dc, F_BOLD, t.text, intToString(a->shownScore), 348, 26, 40, 30, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+    // inventory slots (a "?" means you do not have the item yet)
+    drawText(dc, F_SMALL, t.dim, "INVENTORY", 392, 5, 100, 18, DT_LEFT | DT_SINGLELINE);
+    int n = a->graph->itemTotal();
+    if (n > 0) {
+        int slotW = 396 / n - 6;
+        if (slotW > 130) slotW = 130;
+        for (int i = 0; i < n; i++) {
+            int x = 392 + i * (slotW + 6);
+            bool has = st.items[i];
+            roundBox(dc, x, 26, slotW, 30, 10, has ? t.card : t.bar, has ? t.gold : t.line);
+            drawText(dc, F_SMALL, has ? t.text : t.dim, has ? a->graph->itemName(i) : "?", x + 6, 26, slotW - 12, 30,
+                     DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        }
+    }
+
+    drawButton(dc, "Undo", 796, 14, 60, 42, ACT_UNDO, 0, false);
+    drawButton(dc, "Tools", 862, 14, 60, 42, ACT_TOOLS, 0, false);
+    drawButton(dc, "Theme", 928, 14, 62, 42, ACT_THEME, 0, false);
+}
+
+// second row: flags that are set (left) and the timeline (right)
+void drawFlagsAndTimeline(HDC dc) {
+    GuiApp* a = gApp;
+    const Theme& t = theme();
+    const StoryState& st = a->player.currentState();
+
+    int x = 10;
+    for (int i = 0; i < a->graph->flagTotal(); i++) {
+        if (!st.flags[i]) continue;
+        string name = a->graph->flagName(i);
+        int w = textWidth(dc, F_SMALL, name) + 24;
+        if (x + w > 590) break;
+        roundBox(dc, x, 82, w, 26, 14, t.card, t.accent);
+        drawText(dc, F_SMALL, t.text, name, x, 82, w, 26, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        x += w + 8;
+    }
+
+    // timeline: one dot per decision. Click a dot to go back to that moment.
+    int steps = a->player.steps();
+    int count = steps + 1;
+    int spacing = 290 / count;
+    if (spacing > 28) spacing = 28;
+    if (spacing < 4) spacing = 4;
+    drawText(dc, F_SMALL, t.dim, "TIMELINE", 600, 85, 90, 20, DT_RIGHT | DT_SINGLELINE);
+    int px = 700;
+    for (int k = 0; k < count; k++) {
+        int cx = px + spacing / 2;
+        int cy = 95;
+        bool current = (k == steps);
+        bool hover = isHover(px, 80, spacing, 30);
+        if (k > 0) fillBox(dc, cx - spacing, cy, spacing, 1, t.line);
+        int r = current ? 7 : 4;
+        if (hover && !current) r = 6;
+        COLORREF c = current ? t.accent : (hover ? t.text : t.dim);
+        circle(dc, cx, cy, r, c, c);
+        if (!current) addHit(px, 80, spacing, 30, ACT_REWIND, k);
+        px += spacing;
+    }
+}
+
+// coloured banner with the scene title
+void drawBanner(HDC dc, const Scene* sc) {
+    COLORREF c1 = palette[sc->id % 6];
+    COLORREF c2 = mix(c1, BLACK, 65);
+    gradientBox(dc, 10, 118, 980, 120, c1, c2);
+
+    // a few soft circles as "art" (their place depends on the scene number)
+    SaveDC(dc);
+    IntersectClipRect(dc, 10, 118, 990, 238);
+    for (int i = 0; i < 3; i++) {
+        int cx = 150 + ((sc->id * 173 + i * 311) % 760);
+        int cy = 130 + ((sc->id * 47 + i * 29) % 90);
+        int r = 35 + ((sc->id * 13 + i * 17) % 45);
+        COLORREF soft = mix(c1, WHITE, 12 + i * 6);
+        circle(dc, cx, cy, r, soft, soft);
+    }
+    RestoreDC(dc, -1);
+
+    roundBox(dc, 26, 130, 96, 24, 12, mix(c2, BLACK, 30), mix(c1, WHITE, 35));
+    drawText(dc, F_SMALL, WHITE, "SCENE " + intToString(sc->id), 26, 130, 96, 24, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    drawText(dc, F_TITLE, WHITE, sc->title, 28, 168, 940, 62, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+}
+
+// the story text types itself out. Returns true when all text is visible.
+bool drawStoryText(HDC dc, const Scene* sc) {
+    GuiApp* a = gApp;
+    const Theme& t = theme();
+    string full = sc->textFor(a->player.currentState());
+    int n = a->typed;
+    bool done = (n >= (int)full.size());
+    if (done) n = (int)full.size();
+
+    roundBox(dc, 10, 248, 980, 140, 18, t.card, t.line);
+    drawText(dc, F_TEXT, t.text, full.substr(0, n), 30, 264, 940, 110, DT_LEFT | DT_WORDBREAK);
+    if (!done) {
+        drawText(dc, F_SMALL, t.dim, "click or press Space to skip", 30, 364, 940, 20, DT_RIGHT | DT_SINGLELINE);
+        addHit(10, 248, 980, 140, ACT_SKIP, 0);
+    }
+    return done;
+}
+
+// the choices as big cards (2 columns)
+void drawChoices(HDC dc, const Scene* sc) {
+    GuiApp* a = gApp;
+    const Theme& t = theme();
+    const StoryState& st = a->player.currentState();
+
+    drawText(dc, F_SMALL, t.dim, "WHAT DO YOU DO?", 14, 398, 300, 20, DT_LEFT | DT_SINGLELINE);
+    int pos = 1;
+    for (ChoiceNode* c = sc->head; c != NULL; c = c->next) {
+        int x = 10 + ((pos - 1) % 2) * 495;
+        int y = 422 + ((pos - 1) / 2) * 70;
+        int w = 485;
+        int h = 60;
+        bool open = isAvailable(c, st);
+        bool hover = isHover(x, y, w, h);
+
+        COLORREF fill = t.card;
+        COLORREF border = t.line;
+        if (!open) fill = t.locked;
+        else if (hover) { fill = t.cardHover; border = t.accent; }
+        roundBox(dc, x, y, w, h, 16, fill, border);
+
+        circle(dc, x + 32, y + 30, 16, open ? t.accent : t.line, open ? t.accent : t.line);
+        drawText(dc, F_BOLD, WHITE, intToString(pos), x + 16, y + 14, 32, 32, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+        if (open) {
+            drawText(dc, F_NORMAL, t.text, c->text, x + 58, y, w - 70, h, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        } else {
+            drawText(dc, F_NORMAL, t.dim, c->text, x + 58, y + 6, w - 70, 28, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            drawText(dc, F_SMALL, t.bad, "LOCKED: " + lockedWhy(*a->graph, c, st), x + 58, y + 34, w - 70, 20,
+                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        }
+        addHit(x, y, w, h, ACT_CHOOSE, pos);
+        pos++;
+    }
+}
+
+// row of dots, one per ending of a story (gold = found)
+void drawEndingDots(HDC dc, int story, int x, int y, COLORREF emptyColor) {
+    GuiApp* a = gApp;
+    for (int k = 0; k < a->endingTotal[story]; k++) {
+        COLORREF c = a->endingFound[story][k] ? theme().gold : emptyColor;
+        circle(dc, x + k * 24, y, 8, c, c);
+    }
+}
+
+void drawEnding(HDC dc, const Scene* sc) {
+    GuiApp* a = gApp;
+    const Theme& t = theme();
+    int score = a->player.currentState().score;
+
+    roundBox(dc, 10, 120, 980, 550, 22, t.card, t.gold);
+    if (a->newEnding) drawText(dc, F_BOLD, t.good, "NEW ENDING UNLOCKED!", 10, 132, 980, 26, DT_CENTER | DT_SINGLELINE);
+    drawText(dc, F_HUGE, t.gold, "THE END", 10, 160, 980, 70, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    drawText(dc, F_TITLE, t.text, sc->endingName, 10, 232, 980, 50, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+    // stars from the score
+    int stars = 1;
+    if (score >= 30) stars = 2;
+    if (score >= 60) stars = 3;
+    for (int i = 0; i < 3; i++) {
+        if (i < stars) drawStar(dc, 420 + i * 80, 328, 32, t.gold, t.gold);
+        else drawStar(dc, 420 + i * 80, 328, 32, t.card, t.line);
+    }
+
+    drawText(dc, F_TEXT, t.dim, sc->textFor(a->player.currentState()), 80, 380, 840, 80, DT_CENTER | DT_WORDBREAK);
+    drawText(dc, F_BIG, t.text, "Final score: " + intToString(score), 10, 465, 980, 36, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+    drawText(dc, F_SMALL, t.dim, "ENDINGS FOUND", 10, 510, 980, 18, DT_CENTER | DT_SINGLELINE);
+    int total = a->endingTotal[a->storyIndex];
+    drawEndingDots(dc, a->storyIndex, 500 - (total - 1) * 12, 545, t.line);
+
+    drawButton(dc, "Play again", 185, 596, 220, 52, ACT_RESTART, 0, true);
+    drawButton(dc, "Undo last choice", 425, 596, 230, 52, ACT_UNDO, 0, false);
+    drawButton(dc, "Menu", 675, 596, 140, 52, ACT_MENU, 0, false);
+}
+
+void drawGame(HDC dc) {
+    GuiApp* a = gApp;
+    const Theme& t = theme();
+    const Scene* sc = a->player.currentScene();
+    if (sc == NULL) return;
+
+    drawHud(dc);
+    drawFlagsAndTimeline(dc);
+    if (sc->isEnding) {
+        drawEnding(dc, sc);
+        return;
+    }
+    drawBanner(dc, sc);
+    bool done = drawStoryText(dc, sc);
+    if (done) drawChoices(dc, sc);
+    drawText(dc, F_SMALL, t.dim, "Click a choice or press 1-6     Space = skip text     Z = undo     Esc = menu",
+             10, 692, 980, 20, DT_CENTER | DT_SINGLELINE);
+}
+
+void drawMenu(HDC dc) {
+    GuiApp* a = gApp;
+    const Theme& t = theme();
+
+    drawText(dc, F_HUGE, t.text, "STORY PATH EXPLORER", 0, 30, WIN_W, 70, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    drawText(dc, F_NORMAL, t.dim, "Pick a story. Every choice changes what you can do later.", 0, 105, WIN_W, 30,
+             DT_CENTER | DT_SINGLELINE);
+
+    for (int i = 0; i < STORY_COUNT; i++) {
+        int x = 50 + (i % 2) * 470;
+        int y = 165 + (i / 2) * 210;
+        int w = 430;
+        int h = 190;
+        bool hover = isHover(x, y, w, h);
+        COLORREF c1 = palette[(i * 2 + 1) % 6];
+        COLORREF c2 = mix(c1, BLACK, 65);
+
+        gradientBox(dc, x, y, w, h, c1, c2);
+        if (hover) {                                   // gold frame
+            fillBox(dc, x, y, w, 3, t.gold);
+            fillBox(dc, x, y + h - 3, w, 3, t.gold);
+            fillBox(dc, x, y, 3, h, t.gold);
+            fillBox(dc, x + w - 3, y, 3, h, t.gold);
+        }
+        drawText(dc, F_BIG, WHITE, STORY_NAMES[i], x + 22, y + 20, w - 44, 80, DT_LEFT | DT_WORDBREAK);
+        if (i == STORY_COUNT - 1)
+            drawText(dc, F_SMALL, t.gold, "ANALYZER DEMO (has mistakes on purpose)", x + 22, y + 100, w - 44, 20, DT_LEFT | DT_SINGLELINE);
+
+        int found = 0;
+        for (int k = 0; k < a->endingTotal[i]; k++) if (a->endingFound[i][k]) found++;
+        drawText(dc, F_SMALL, WHITE, "ENDINGS FOUND  " + intToString(found) + " / " + intToString(a->endingTotal[i]),
+                 x + 22, y + h - 76, 250, 20, DT_LEFT | DT_SINGLELINE);
+        drawEndingDots(dc, i, x + 30, y + h - 40, mix(c2, BLACK, 40));
+        drawText(dc, F_BOLD, WHITE, "PLAY  >", x + w - 130, y + h - 56, 110, 30, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        addHit(x, y, w, h, ACT_PLAY, i);
+    }
+
+    drawText(dc, F_SMALL, t.dim, "Tip: during a game use the number keys, Space and Z", 20, 672, 600, 20, DT_LEFT | DT_SINGLELINE);
+    drawButton(dc, "Theme", 880, 664, 110, 40, ACT_THEME, 0, false);
+}
+
+void drawTools(HDC dc) {
+    GuiApp* a = gApp;
+    const Theme& t = theme();
+
+    fillBox(dc, 0, 0, WIN_W, 70, t.bar);
+    fillBox(dc, 0, 70, WIN_W, 1, t.line);
+    drawButton(dc, "Back", 10, 14, 90, 42, ACT_BACK, 0, false);
+    drawText(dc, F_BIG, t.text, "STORY ANALYZER", 120, 14, 500, 42, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    drawButton(dc, "Theme", 880, 14, 110, 42, ACT_THEME, 0, false);
+
+    drawButton(dc, "Validate story", 10, 84, 180, 40, ACT_VALIDATE, 0, true);
+    drawButton(dc, "Endings from here", 200, 84, 190, 40, ACT_ENDINGS, 0, false);
+    drawButton(dc, "Ending locks", 400, 84, 170, 40, ACT_LOCKS, 0, false);
+    drawButton(dc, "Decision tree", 580, 84, 170, 40, ACT_TREE, 0, false);
+    drawButton(dc, "Replay my game", 760, 84, 230, 40, ACT_REPLAY, 0, false);
+
+    drawText(dc, F_SMALL, t.dim, "SHORTEST ROUTE TO ENDING:", 12, 132, 300, 18, DT_LEFT | DT_SINGLELINE);
+    int k = 0;
+    for (int i = 0; i < a->graph->sceneCount() && k < 5; i++) {
+        const Scene* sc = a->graph->at(i);
+        if (!sc->isEnding) continue;
+        drawButton(dc, sc->endingName, 10 + k * 198, 152, 190, 36, ACT_SHORTEST, sc->id, false);
+        k++;
+    }
+}
+
+// the small popup message
+void drawToast(HDC dc) {
+    GuiApp* a = gApp;
+    if (a->toastTicks <= 0 || a->screen != SCREEN_GAME) return;
+    int w = textWidth(dc, F_BOLD, a->toast) + 40;
+    if (w > 700) w = 700;
+    int x = WIN_W - w - 26;
+    int y = 126;
+    COLORREF fill = mix(a->toastGood ? theme().good : theme().bad, BLACK, 35);
+    roundBox(dc, x, y, w, 34, 20, fill, WHITE);
+    drawText(dc, F_BOLD, WHITE, a->toast, x, y, w, 34, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+}
+
+// draws the whole window into dc
+void paintAll(HDC dc) {
+    GuiApp* a = gApp;
+    a->hitCount = 0;                         // hit boxes are collected again while drawing
+    fillBox(dc, 0, 0, WIN_W, WIN_H, theme().back);
+    if (a->screen == SCREEN_MENU) drawMenu(dc);
+    else if (a->screen == SCREEN_TOOLS) drawTools(dc);
+    else drawGame(dc);
+    drawToast(dc);
+}
+
+// ----------------------------------------------------------------------------
+// the window procedure
+// ----------------------------------------------------------------------------
+// which hit box is under the mouse? (-1 = none). Later boxes are on top.
+int hitUnder(int x, int y) {
+    POINT p;
+    p.x = x; p.y = y;
+    for (int i = gApp->hitCount - 1; i >= 0; i--) {
+        if (PtInRect(&gApp->hits[i].r, p)) return i;
+    }
+    return -1;
+}
+
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     GuiApp* a = gApp;
 
     if (msg == WM_CREATE) {
         a->window = hwnd;
-        a->uiFont   = CreateFontA(-18, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
-        a->headFont = CreateFontA(-16, 0, 0, 0, FW_BOLD,   0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
-        a->monoFont = CreateFontA(-16, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Consolas");
-        makeBrushes();
+        a->fonts[F_SMALL] = makeFont(14, false, "Segoe UI");
+        a->fonts[F_NORMAL] = makeFont(18, false, "Segoe UI");
+        a->fonts[F_BOLD] = makeFont(18, true, "Segoe UI");
+        a->fonts[F_TEXT] = makeFont(22, false, "Segoe UI");
+        a->fonts[F_BIG] = makeFont(26, true, "Segoe UI");
+        a->fonts[F_TITLE] = makeFont(36, true, "Segoe UI");
+        a->fonts[F_HUGE] = makeFont(54, true, "Segoe UI");
+        a->fonts[F_MONO] = makeFont(16, false, "Consolas");
+        a->panelBrush = CreateSolidBrush(theme().card);
 
-        // left side: story picker, scene text, choices
-        makeLabel(hwnd, "STORY", 10, 10, 200);
-        a->storyList = makeList(hwnd, 10, 32, 300, 92, ID_STORYLIST);
-        for (int i = 0; i < STORY_COUNT; i++) SendMessageA(a->storyList, LB_ADDSTRING, 0, (LPARAM)STORY_NAMES[i]);
-        SendMessageA(a->storyList, LB_SETCURSEL, 0, 0);
-        makeButton(hwnd, "New Game", 325, 32, 130, 42, ID_NEW);
-        a->themeButton = makeButton(hwnd, "Light mode", 325, 82, 130, 42, ID_THEME);
+        // the analyzer output is the only normal Windows control (hidden until needed)
+        a->output = CreateWindowA("EDIT", "", WS_CHILD | WS_BORDER | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
+                                  10, 196, 980, 514, hwnd, (HMENU)(INT_PTR)ID_OUTPUT, GetModuleHandleA(NULL), NULL);
+        SendMessageA(a->output, WM_SETFONT, (WPARAM)a->fonts[F_MONO], TRUE);
 
-        makeLabel(hwnd, "SCENE", 10, 138, 200);
-        a->sceneBox = makeTextBox(hwnd, 10, 160, 560, 200, a->uiFont);
-        makeLabel(hwnd, "YOUR CHOICES  (double-click to choose)", 10, 370, 400);
-        a->choiceList = makeList(hwnd, 10, 392, 560, 120, ID_CHOICES);
-        makeButton(hwnd, "Choose", 10, 522, 130, 36, ID_CHOOSE);
-        makeButton(hwnd, "Undo", 150, 522, 130, 36, ID_UNDO);
-
-        // right side: history and shortest route
-        makeLabel(hwnd, "HISTORY  (select a step, then Rewind)", 590, 10, 400);
-        a->historyList = makeList(hwnd, 590, 32, 400, 230, ID_HISTORY);
-        makeButton(hwnd, "Rewind to selected step", 590, 270, 220, 36, ID_REWIND);
-        makeLabel(hwnd, "SHORTEST ROUTE TO AN ENDING", 590, 318, 400);
-        a->targetList = makeList(hwnd, 590, 340, 400, 100, ID_TARGETS);
-        makeButton(hwnd, "Find shortest route", 590, 448, 220, 36, ID_SHORTEST);
-
-        // bottom: analyzer buttons and the output box
-        makeLabel(hwnd, "STORY ANALYZER", 10, 572, 300);
-        makeButton(hwnd, "Validate story", 10, 594, 140, 34, ID_VALIDATE);
-        makeButton(hwnd, "Endings from here", 160, 594, 170, 34, ID_ENDINGS);
-        makeButton(hwnd, "Ending locks", 340, 594, 140, 34, ID_LOCKS);
-        makeButton(hwnd, "Decision tree", 490, 594, 140, 34, ID_TREE);
-        makeButton(hwnd, "Replay my game", 640, 594, 160, 34, ID_REPLAY);
-        a->outputBox = makeTextBox(hwnd, 10, 636, 980, 114, a->monoFont);
-
-        guiNewGame();
+        // how many endings does every story have? (needed for the "endings found" dots)
+        for (int i = 0; i < STORY_COUNT; i++) {
+            StoryGraph* g = createStory(i);
+            for (int s = 0; s < g->sceneCount(); s++) if (g->at(s)->isEnding) a->endingTotal[i]++;
+            delete g;
+        }
+        SetTimer(hwnd, TIMER_ID, 30, NULL);
         return 0;
     }
 
-    if (msg == WM_ERASEBKGND) {                  // paint the window background
-        RECT r;
-        GetClientRect(hwnd, &r);
-        FillRect((HDC)wParam, &r, a->backBrush);
-        return 1;
+    if (msg == WM_ERASEBKGND) return 1;          // we paint everything ourselves (no flicker)
+
+    if (msg == WM_PAINT) {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(hwnd, &ps);
+        HDC mem = CreateCompatibleDC(dc);        // draw off-screen first, then copy (no flicker)
+        HBITMAP bmp = CreateCompatibleBitmap(dc, WIN_W, WIN_H);
+        HGDIOBJ oldBmp = SelectObject(mem, bmp);
+        paintAll(mem);
+        BitBlt(dc, 0, 0, WIN_W, WIN_H, mem, 0, 0, SRCCOPY);
+        SelectObject(mem, oldBmp);
+        DeleteObject(bmp);
+        DeleteDC(mem);
+        EndPaint(hwnd, &ps);
+        return 0;
     }
 
-    // Windows asks us for the colours of labels, text boxes and lists
-    if (msg == WM_CTLCOLORSTATIC || msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORLISTBOX) {
-        HDC dc = (HDC)wParam;
-        HWND control = (HWND)lParam;
-        bool usePanel = (msg == WM_CTLCOLORLISTBOX || control == a->sceneBox || control == a->outputBox);
-        SetTextColor(dc, currentTheme().text);
-        if (usePanel) {
-            SetBkColor(dc, currentTheme().panel);
-            return (LRESULT)a->panelBrush;
-        }
-        SetBkColor(dc, currentTheme().back);
-        return (LRESULT)a->backBrush;
+    if (msg == WM_TIMER) {                       // runs about 33 times per second
+        if (a->typed < 100000) a->typed += 3;    // typewriter
+        if (a->shownScore < a->player.currentState().score) a->shownScore++;
+        if (a->shownScore > a->player.currentState().score) a->shownScore--;
+        if (a->toastTicks > 0) a->toastTicks--;
+        if (a->screen != SCREEN_TOOLS) InvalidateRect(hwnd, NULL, FALSE);
+        return 0;
     }
 
-    if (msg == WM_DRAWITEM) {                    // draw our own buttons
-        drawButton((DRAWITEMSTRUCT*)lParam);
+    if (msg == WM_MOUSEMOVE) {
+        a->mouseX = (short)LOWORD(lParam);
+        a->mouseY = (short)HIWORD(lParam);
+        return 0;
+    }
+
+    if (msg == WM_SETCURSOR && LOWORD(lParam) == HTCLIENT) {     // hand cursor over clickable things
+        POINT p;
+        GetCursorPos(&p);
+        ScreenToClient(hwnd, &p);
+        SetCursor(LoadCursorA(NULL, hitUnder(p.x, p.y) >= 0 ? IDC_HAND : IDC_ARROW));
         return TRUE;
     }
 
-    if (msg == WM_COMMAND) {
-        int id = LOWORD(wParam);
-        if (id == ID_NEW) guiNewGame();
-        else if (id == ID_CHOOSE) guiChoose();
-        else if (id == ID_CHOICES && HIWORD(wParam) == LBN_DBLCLK) guiChoose();
-        else if (id == ID_UNDO) { a->player.undo(); guiRefresh(); }
-        else if (id == ID_REWIND) {
-            int sel = (int)SendMessageA(a->historyList, LB_GETCURSEL, 0, 0);
-            if (sel != LB_ERR) {                 // row k of the list = "after k decisions"
-                a->player.rewindTo(sel);
-                guiRefresh();
-            }
-        }
-        else if (id == ID_THEME) {               // switch dark / light
-            a->darkMode = !a->darkMode;
-            makeBrushes();
-            SetWindowTextA(a->themeButton, a->darkMode ? "Light mode" : "Dark mode");
-            RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
-        }
-        else if (id == ID_VALIDATE || id == ID_ENDINGS || id == ID_LOCKS ||
-                 id == ID_TREE || id == ID_REPLAY || id == ID_SHORTEST) {
-            guiAnalyze(id);
+    if (msg == WM_LBUTTONDOWN) {
+        int i = hitUnder((short)LOWORD(lParam), (short)HIWORD(lParam));
+        if (i >= 0) {
+            doAction(a->hits[i].action, a->hits[i].arg);
+            InvalidateRect(hwnd, NULL, FALSE);
         }
         return 0;
     }
 
+    if (msg == WM_KEYDOWN) {
+        if (a->screen == SCREEN_GAME) {
+            if (wParam >= '1' && wParam <= '9') doAction(ACT_CHOOSE, (int)wParam - '0');
+            else if (wParam == VK_SPACE || wParam == VK_RETURN) doAction(ACT_SKIP, 0);
+            else if (wParam == 'Z' || wParam == VK_BACK) doAction(ACT_UNDO, 0);
+            else if (wParam == VK_ESCAPE) doAction(ACT_MENU, 0);
+        }
+        else if (a->screen == SCREEN_TOOLS && wParam == VK_ESCAPE) doAction(ACT_BACK, 0);
+        InvalidateRect(hwnd, NULL, FALSE);
+        return 0;
+    }
+
+    // colours for the analyzer text box
+    if (msg == WM_CTLCOLORSTATIC || msg == WM_CTLCOLOREDIT) {
+        SetTextColor((HDC)wParam, theme().text);
+        SetBkColor((HDC)wParam, theme().card);
+        return (LRESULT)a->panelBrush;
+    }
+
     if (msg == WM_DESTROY) {
-        DeleteObject(a->backBrush);
+        KillTimer(hwnd, TIMER_ID);
         DeleteObject(a->panelBrush);
-        DeleteObject(a->uiFont);
-        DeleteObject(a->headFont);
-        DeleteObject(a->monoFont);
+        for (int i = 0; i < FONT_COUNT; i++) DeleteObject(a->fonts[i]);
         PostQuitMessage(0);
         return 0;
     }
@@ -2075,13 +2659,13 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int show) {
     GuiApp app;
     gApp = &app;
 
-    // we want a client area of 1000 x 760, so ask Windows how big the whole window must be
-    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    // we want a drawing area of exactly 1000 x 720
+    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
     RECT r;
-    r.left = 0; r.top = 0; r.right = 1000; r.bottom = 760;
+    r.left = 0; r.top = 0; r.right = WIN_W; r.bottom = WIN_H;
     AdjustWindowRect(&r, style, FALSE);
 
-    HWND hwnd = CreateWindowA("StoryExplorerWindow", "Interactive Story Path Explorer", style,
+    HWND hwnd = CreateWindowA("StoryExplorerWindow", "Story Path Explorer", style,
                               CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top,
                               NULL, NULL, hInst, NULL);
     ShowWindow(hwnd, show);
